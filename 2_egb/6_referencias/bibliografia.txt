@@ -1,0 +1,3 @@
+RASPBERRY PI LTD. Raspberry Pi Documentation – Configuration: Device Trees, overlays, and parameters. Disponible en: https://www.raspberrypi.com/documentation/computers/configuration.html. Acceso: octubre de 2026.
+
+LEEONIYA. uPlot – A small, fast chart for time series, lines, areas, OHLC & bars. Disponible en: https://github.com/leeoniya/uPlot. Acceso: octubre de 2026.
