@@ -1,0 +1,11 @@
+#ifndef ESP32_LINK_H
+#define ESP32_LINK_H
+
+#define ESP32_LINK_DRIVER_NAME "esp32_link"
+#define ESP32_LINK_COMPATIBLE "custom,esp32-link"
+#define ESP32_LINK_DEVICE_NODE "/dev/esp32_link"
+#define ESP32_LINK_DEFAULT_BAUD 115200
+#define ESP32_LINK_FIFO_SIZE 4096
+#define ESP32_LINK_WRITE_TIMEOUT_MS 1000
+
+#endif /* ESP32_LINK_H */
