@@ -39,9 +39,17 @@ static const char *TAG = "OSCILOSCOPIO_FINAL";
 #define NUM_MUESTRAS                 8192 // Ampliado para el diezmado
 #define PUNTOS_PANTALLA              400 
 #define HISTERESIS                   100
-// Máximo documentado para ADC continuo en ESP32-S3 es 83333 Hz (SOC_ADC_SAMPLE_FREQ_THRES_HIGH).
-// Usamos 80000 Hz dejando margen.
+
 #define ADC_SAMPLE_FREQ_HZ           80000
+
+// Relés (selección de modo de entrada)
+#define RELE_GPIO   41
+#define RELE2_GPIO   48
+#define RELE_ON     0
+#define RELE_OFF    1
+
+// Factor de atenuación del modo X10 (para escalar nivel e histéresis del trigger)
+#define FACTOR_X10 10
 
 //UART
 
@@ -53,6 +61,13 @@ static const char *TAG = "OSCILOSCOPIO_FINAL";
 #define NVS_NAMESPACE    "oscilo"
 #define NVS_KEY_CONFIG   "config"
 
+//PI
+
+#define PI_UART_TX    17
+#define PI_UART_RX    18
+#define PI_UART_BAUD  921600
+
+
 // ====================================================================
 // 2. ESTRUCTURAS, TIPOS Y VARIABLES GLOBALES
 // ====================================================================
@@ -62,11 +77,11 @@ typedef enum {
     ESTADO_AMPLITUD, 
     ESTADO_FLANCO, 
     ESTADO_NIVEL_TRIG,
-    ESTADO_MODO 
+    ESTADO_MODO // <-- NUEVO ESTADO PARA EL SELECTOR
 } estado_menu_t;
 
 typedef enum { FLANCO_ASCENDENTE = 0, FLANCO_DESCENDENTE = 1 } tipo_flanco_t;
-typedef enum { MODO_X1 = 0, MODO_X10 = 1, MODO_AC = 2 } modo_atenuacion_t; 
+typedef enum { MODO_X1 = 0, MODO_X10 = 1, MODO_AC = 2 } modo_atenuacion_t; // <-- NUEVOS MODOS
 
 // Estructura para el Mailbox de Configuración
 typedef struct {
@@ -74,7 +89,7 @@ typedef struct {
     uint32_t nivel;
     uint32_t tiempo_ms;
     float amplitud_v;
-    modo_atenuacion_t modo; 
+    modo_atenuacion_t modo; // <-- NUEVO PARÁMETRO
 } config_osciloscopio_t;
 
 // Estructura de parámetros para el menú
@@ -94,12 +109,9 @@ typedef struct {
     uint32_t nivel;
     uint32_t tiempo;
     float amplitud;
-    modo_atenuacion_t modo; 
+    modo_atenuacion_t modo; // <-- NUEVO PARÁMETRO
 } trama_uart_t;
 
-// ====================================================================
-// EVENTOS HACIA vMenuTask
-// ====================================================================
 
 typedef enum {
     EVT_BOTON_PRESIONADO,
@@ -117,10 +129,6 @@ typedef struct {
     bool flash_encontrada; // válido solo para EVT_FLASH_CARGADA
 } menu_evento_t;
 
-// ====================================================================
-// COMANDOS HACIA vFlash
-// ====================================================================
-
 typedef enum {
     FLASH_CMD_CARGAR,
     FLASH_CMD_GUARDAR
@@ -131,9 +139,6 @@ typedef struct {
     config_osciloscopio_t config; // válido solo para FLASH_CMD_GUARDAR
 } flash_cmd_t;
 
-// ====================================================================
-// PROTOCOLO BINARIO DE TRANSMISIÓN (reemplaza el printf en ASCII)
-// ====================================================================
 
 
 typedef struct __attribute__((packed)) {
@@ -179,6 +184,10 @@ static adc_continuous_data_t parsed_data_buffer[EXAMPLE_READ_LEN / SOC_ADC_DIGI_
 static uint16_t buffer_A[NUM_MUESTRAS];
 static uint16_t buffer_B[NUM_MUESTRAS];
 
+//Tablas de Pyhton
+static const uint32_t TIEMPOS_DECIMAS[] = {5, 10, 20, 50};   // 0.5, 1.0, 2.0, 5.0 ms/div
+static const float    AMPLITUDES_V[]    = {1.0f, 5.0f};      // V/div
+
 // ====================================================================
 // PERSISTENCIA EN FLASH (NVS): guarda/carga config_osciloscopio_t como un blob
 // ====================================================================
@@ -207,7 +216,7 @@ static bool cargar_config_de_flash(config_osciloscopio_t *cfg) {
 // 3. RUTINAS DE SERVICIO DE INTERRUPCIÓN (ISRs)
 // ====================================================================
 static void IRAM_ATTR button_isr_handler(void *arg) {
-
+   
     gpio_intr_disable(BUTTON_GPIO);
 
     BaseType_t mustYield = pdFALSE;
@@ -221,6 +230,31 @@ static bool IRAM_ATTR s_conv_done_cb(adc_continuous_handle_t handle, const adc_c
     return (mustYield == pdTRUE);
 }
 
+static void rele_init(void)
+{
+    // Nivel en OFF antes de configurar como salida, para evitar el "click" al arrancar
+    gpio_set_level(RELE_GPIO, RELE_OFF);
+    gpio_set_level(RELE2_GPIO, RELE_OFF);
+
+    gpio_config_t io_conf = {
+        .pin_bit_mask = (1ULL << RELE_GPIO) | (1ULL << RELE2_GPIO),
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_DISABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    ESP_ERROR_CHECK(gpio_config(&io_conf));
+    gpio_set_level(RELE_GPIO, RELE_OFF);
+    gpio_set_level(RELE2_GPIO, RELE_OFF);
+}
+
+static void rele_aplicar_modo(modo_atenuacion_t modo)
+{
+    // X1 -> relé OFF | X10 -> relé ON | AC -> relé OFF
+    gpio_set_level(RELE_GPIO,  (modo == MODO_X10) ? RELE_ON : RELE_OFF);
+    gpio_set_level(RELE2_GPIO, (modo == MODO_AC)  ? RELE_OFF : RELE_ON);
+}
+
 // ====================================================================
 // 4. TAREAS DE LA INTERFAZ DE USUARIO Y CONTROL
 // ====================================================================
@@ -229,10 +263,11 @@ void vButtonTask(void *pvParameters) {
         // Bloqueada en el semáforo sin consumir CPU hasta que la ISR lo entregue
         if (xSemaphoreTake(button_semaphore, portMAX_DELAY) == pdTRUE) {
 
-            menu_evento_t evt;
+          
             evt.tipo = EVT_BOTON_PRESIONADO;
             xQueueSend(menu_evento_queue, &evt, portMAX_DELAY);
 
+     
             bool nivel_estable = false;
             while (!nivel_estable) {
                 while (gpio_get_level(BUTTON_GPIO) == 0) {
@@ -247,6 +282,7 @@ void vButtonTask(void *pvParameters) {
         }
     }
 }
+
 
 void vEncoder(void *pvParameters) {
     encoder_params_t *params = (encoder_params_t *)pvParameters;
@@ -274,7 +310,6 @@ void vEncoder(void *pvParameters) {
         vTaskDelay(pdMS_TO_TICKS(30));
     }
 }
-
 
 void vFlash(void *pvParameters) {
     flash_cmd_t cmd;
@@ -308,7 +343,6 @@ void vMenuTask(void *pvParameters) {
     int sub_opcion = 0;       
     bool refrescar_pantalla = true; 
     
-
     config_osciloscopio_t config_activa = {
         .flanco = FLANCO_DESCENDENTE,
         .nivel = 2000,
@@ -322,7 +356,6 @@ void vMenuTask(void *pvParameters) {
     xQueueSend(flash_cmd_queue, &cmd_carga_inicial, portMAX_DELAY);
 
     while (1) {
-
 
         menu_evento_t evt;
         if (xQueueReceive(menu_evento_queue, &evt, portMAX_DELAY) == pdTRUE) {
@@ -388,6 +421,10 @@ void vMenuTask(void *pvParameters) {
                     
                     xQueueOverwrite(config_queue, &config_activa);
 
+                    // Antes: guardar_config_en_flash(&config_activa) se llamaba
+                    // acá mismo, de forma bloqueante. Ahora se lo pedimos a
+                    // vFlash por evento (flash_cmd_queue) para que vMenuTask no
+                    // se quede esperando a que termine la escritura en NVS.
                     flash_cmd_t cmd_guardar = { .tipo = FLASH_CMD_GUARDAR, .config = config_activa };
                     xQueueSend(flash_cmd_queue, &cmd_guardar, 0);
 
@@ -395,7 +432,7 @@ void vMenuTask(void *pvParameters) {
                 }
             }
             else if (evt.tipo == EVT_COMANDO_UART) {
-
+      
                 config_activa = evt.data.config_recibida;
                 xQueueOverwrite(config_queue, &config_activa);
 
@@ -462,9 +499,6 @@ void vMenuTask(void *pvParameters) {
     }
 }
 
-// ====================================================================
-// 5. TAREAS DEL MOTOR (ADC, TRIGGER y UART)
-// ====================================================================
 
 void vAdcTask(void *pvParameters) {
     esp_err_t ret; // Variable para almacenar el resultado de las funciones del ADC
@@ -516,6 +550,7 @@ void vAdcTask(void *pvParameters) {
                 adc_continuous_evt_cbs_t cbs = { .on_conv_done = s_conv_done_cb }; // Registramos la función de callback para cuando se complete una conversión
                 ESP_ERROR_CHECK(adc_continuous_register_event_callbacks(handle, &cbs, NULL)); // Registramos la función de callback para eventos del ADC
                 ESP_ERROR_CHECK(adc_continuous_start(handle)); // Iniciamos la lectura continua del ADC
+                rele_aplicar_modo(cfg.modo);   // Conmutamos los relés según el modo
 
                 modo_actual = cfg.modo; // Actualizamos el modo actual para reflejar el cambio
             }
@@ -592,42 +627,39 @@ void vTriggerTask(void *pvParameters) {
                 int inicio_busqueda = muestras_necesarias / 2; // Índice de inicio para la búsqueda del disparo
                 int fin_busqueda = NUM_MUESTRAS - (muestras_necesarias / 2); // Índice de fin para la búsqueda del disparo
 
+                // En modo X10 la señal llega atenuada: escalamos nivel e histéresis del trigger
+                int32_t nivel_adc  = (int32_t)mi_config.nivel;
+                int32_t histeresis = HISTERESIS;
+                if (mi_config.modo == MODO_X10) {
+                    nivel_adc  = nivel_adc / FACTOR_X10;
+                    histeresis = HISTERESIS / FACTOR_X10;   // ~9 cuentas
+                    if (histeresis < 5) histeresis = 5;
+                }
+
                 //Si tengo 4mil datos, necesito que hayan 2mil antes y 2mil después del cruce del trigger.
 
                 bool armado = false;
  
                 if (mi_config.flanco == FLANCO_ASCENDENTE) {
                     for (int i = inicio_busqueda; i < fin_busqueda; i++) {
-                        uint32_t muestra = buffer_a_procesar[i];
- 
+                        int32_t muestra = buffer_a_procesar[i];
                         if (!armado) {
                             // Esperamos a que la señal baje lo suficiente para "rearmar"
-                            if (muestra < (mi_config.nivel - HISTERESIS)) { 
-                                armado = true;
-                            }
+                            if (muestra < (nivel_adc - histeresis)) armado = true;
                         } else {
                             // Ya armado: buscamos el cruce ascendente del nivel
-                            if (muestra >= mi_config.nivel) {
-                                indice_del_disparo = i;
-                                break;
-                            }
+                            if (muestra >= nivel_adc) { indice_del_disparo = i; break; }
                         }
                     }
                 } else { // FLANCO_DESCENDENTE
                     for (int i = inicio_busqueda; i < fin_busqueda; i++) {
-                        uint32_t muestra = buffer_a_procesar[i];
- 
+                        int32_t muestra = buffer_a_procesar[i];
                         if (!armado) {
                             // Esperamos a que la señal suba lo suficiente para "rearmar"
-                            if (muestra > (mi_config.nivel + HISTERESIS)) {
-                                armado = true;
-                            }
+                            if (muestra > (nivel_adc + histeresis)) armado = true;
                         } else {
                             // Ya armado: buscamos el cruce descendente del nivel
-                            if (muestra <= mi_config.nivel) {
-                                indice_del_disparo = i;
-                                break;
-                            }
+                            if (muestra <= nivel_adc) { indice_del_disparo = i; break; }
                         }
                     }
                 }
@@ -680,48 +712,55 @@ static void enviar_trama_binaria(const trama_uart_t *trama) {
     size_t len_checksum = sizeof(paquete) - sizeof(paquete.checksum); // Calculamos el tamaño del paquete sin incluir el campo checksum
     paquete.checksum = calcular_checksum((uint8_t *)&paquete, len_checksum);
 
-    uart_write_bytes(UART_NUM_0, (const char *)&paquete, sizeof(paquete));
+    uart_write_bytes(UART_NUM_1, (const char *)&paquete, sizeof(paquete));
 }
 
 void vComandoUartTask(void *pvParameters) {
-    uint8_t buffer_rx[sizeof(comando_pc_t)];  // Buffer para recibir el comando completo desde la UART
-    int rx_index = 0; // Índice para rastrear cuántos bytes se han recibido
-    comando_pc_t *cmd; // Puntero a la estructura de comando que se llenará con los datos recibidos
-
+    char rx_buffer[64];
+    int rx_index = 0;
+    uint8_t byte_recibido;
+ 
     while (1) {
-        // Lee 1 byte. Si no hay nada, la tarea duerme (0% CPU)
-        if (uart_read_bytes(UART_NUM_0, &buffer_rx[rx_index], 1, portMAX_DELAY) > 0) {
-            
-            // Máquina de estados simple para encontrar el SYNC (0xBB66 -> Little Endian: 0x66, 0xBB)
-            if (rx_index == 0 && buffer_rx[0] != (UART_SYNC_PC & 0xFF)) continue;
-            if (rx_index == 1 && buffer_rx[1] != (UART_SYNC_PC >> 8)) { rx_index = 0; continue; }
-
-            rx_index++;
-
-            // ¿Recibimos el paquete completo?
-            if (rx_index == sizeof(comando_pc_t)) {
-                cmd = (comando_pc_t *)buffer_rx;
-                
-                // Calculamos checksum ignorando los últimos 2 bytes (que son el checksum recibido)
-                uint16_t chk_calculado = calcular_checksum(buffer_rx, sizeof(comando_pc_t) - 2);
-
-                if (chk_calculado == cmd->checksum) {
-
-                    config_osciloscopio_t nueva_config = {
-                        .flanco = cmd->flanco,
-                        .nivel = cmd->nivel,
-                        .tiempo_ms = cmd->tiempo_ms,
-                        .amplitud_v = cmd->amplitud_v,
-                        .modo = cmd->modo
-                    };
-                    menu_evento_t evt;
-                    evt.tipo = EVT_COMANDO_UART;
-                    evt.data.config_recibida = nueva_config;
-                    xQueueSend(menu_evento_queue, &evt, portMAX_DELAY);
-                }
-                
-                rx_index = 0; // Reiniciamos para buscar el próximo comando
+        int n = uart_read_bytes(UART_NUM_1, &byte_recibido, 1, portMAX_DELAY);
+        if (n <= 0) {
+            // n < 0 = error del driver: evitamos un loop a fondo que deje
+            // sin CPU a las tareas de menor prioridad
+            if (n < 0) vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
+ 
+        if (byte_recibido == '\r') continue;   // ignoramos el retorno de carro
+ 
+        if (byte_recibido != '\n') {
+            if (rx_index < (int)sizeof(rx_buffer) - 1) {
+                rx_buffer[rx_index++] = byte_recibido;
             }
+            continue;
+        }
+ 
+        // Llego el '\n': cerramos el string y lo procesamos
+        rx_buffer[rx_index] = '\0';
+        rx_index = 0;
+ 
+        char variable[16];
+        int valor;
+        if (sscanf(rx_buffer, "set %15s %d", variable, &valor) != 2) continue;
+ 
+        config_osciloscopio_t cfg;
+        if (xQueuePeek(config_queue, &cfg, 0) != pdTRUE) continue;
+ 
+        bool valido = true;
+        if      (strcmp(variable, "M") == 0 && valor >= 0 && valor <= 2)      cfg.modo       = (modo_atenuacion_t)valor;
+        else if (strcmp(variable, "F") == 0 && (valor == 0 || valor == 1))    cfg.flanco     = (tipo_flanco_t)valor;
+        else if (strcmp(variable, "T") == 0 && valor >= 0 && valor <= 3)      cfg.tiempo_ms  = TIEMPOS_DECIMAS[valor];
+        else if (strcmp(variable, "A") == 0 && (valor == 0 || valor == 1))    cfg.amplitud_v = AMPLITUDES_V[valor];
+        else if (strcmp(variable, "L") == 0 && valor >= 0 && valor <= 4095)   cfg.nivel      = (uint32_t)valor;
+        else valido = false;
+ 
+        if (valido) {
+            menu_evento_t evt = { .tipo = EVT_COMANDO_UART };
+            evt.data.config_recibida = cfg;
+            xQueueSend(menu_evento_queue, &evt, pdMS_TO_TICKS(100));
         }
     }
 }
@@ -742,13 +781,24 @@ void vUartTask(void *pvParameters) {
 // ====================================================================
 void app_main(void)
 {
-
+    // -- Inicializar memoria (tiene que ser lo primero: vFlash va a
+    // llamar a cargar_config_de_flash()/guardar_config_en_flash() apenas
+    // arranque a correr, y eso requiere que NVS ya esté inicializado)
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+    
+    const uart_config_t cfg1 = {
+    .baud_rate = 921600, .data_bits = UART_DATA_8_BITS,
+    .parity = UART_PARITY_DISABLE, .stop_bits = UART_STOP_BITS_1,
+    .flow_ctrl = UART_HW_FLOWCTRL_DISABLE, .source_clk = UART_SCLK_DEFAULT,
+    };
+    ESP_ERROR_CHECK(uart_driver_install(UART_NUM_1, 2048, 0, 0, NULL, 0));
+    ESP_ERROR_CHECK(uart_param_config(UART_NUM_1, &cfg1));
+    ESP_ERROR_CHECK(uart_set_pin(UART_NUM_1, 17, 18, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
 
     uart_set_baudrate(UART_NUM_0, 921600);
 
@@ -802,7 +852,7 @@ void app_main(void)
     static SSD1306_t dev;
 #if CONFIG_I2C_INTERFACE
     ESP_LOGI(TAG, "Iniciando interfaz I2C");
-    i2c_master_init(&dev, CONFIG_SDA_GPIO, CONFIG_SCL_GPIO, CONFIG_RESET_GPIO);
+    i2c_master_init(&dev, 8, 9, CONFIG_RESET_GPIO);
 #endif
     ssd1306_init(&dev, 128, 64);
     ssd1306_contrast(&dev, 0xff);
@@ -819,6 +869,9 @@ void app_main(void)
     ESP_ERROR_CHECK(gpio_config(&btn_conf));
     gpio_install_isr_service(0);
     gpio_isr_handler_add(BUTTON_GPIO, button_isr_handler, (void *)BUTTON_GPIO);
+
+    // --- Relés ---
+    rele_init();
 
     // --- Parámetros de Tareas ---
     static menu_params_t menu_parameters;
