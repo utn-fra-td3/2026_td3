@@ -1,0 +1,49 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Overlay para Raspberry Pi 4 (BCM2711).
+ *
+ * Declara su propio grupo de pinctrl (GPIO4/GPIO5 en ALT4 = TXD3/RXD3) en vez
+ * de depender del overlay oficial "uart3" de Raspberry Pi, que solo hace
+ * status = "okay" confiando en que el mapeo ya este en el arbol base.
+ *
+ * Conexionado (Pi 4, UART3):
+ *   GPIO4  (TXD3, pin fisico 7)  -> RX del ESP32-S3
+ *   GPIO5  (RXD3, pin fisico 29) <- TX del ESP32-S3
+ *   GND comun entre las dos placas.
+ * Ambas trabajan a 3.3 V: conexion directa, sin traductor de niveles.
+ *
+ * Se eligio UART3 y no UART2 (GPIO0/GPIO1, reservados para la deteccion de
+ * HATs con EEPROM) ni el UART primario (consola serie del sistema).
+ */
+
+/ {
+	compatible = "brcm,bcm2711";
+
+	fragment@0 {
+		target = <&gpio>;
+		__overlay__ {
+			carga_pins: carga_pins {
+				brcm,pins = <4 5>;
+				brcm,function = <3>; /* ALT4: GPIO4=TXD3, GPIO5=RXD3 */
+				brcm,pull = <0 2>;   /* TX sin pull, RX con pull-up */
+			};
+		};
+	};
+
+	fragment@1 {
+		target = <&uart3>;
+		__overlay__ {
+			pinctrl-names = "default";
+			pinctrl-0 = <&carga_pins>;
+			status = "okay";
+
+			carga: carga-electronica {
+				compatible = "td3,carga-electronica";
+				current-speed = <115200>;
+				status = "okay";
+			};
+		};
+	};
+};

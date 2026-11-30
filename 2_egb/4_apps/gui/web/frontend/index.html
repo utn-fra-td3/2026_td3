@@ -1,0 +1,320 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Carga Electronica Programable</title>
+<link rel="stylesheet" href="lib/uPlot.min.css">
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #1a2029;
+    --panel-alto: #222b36;
+    --borde: #2d3845;
+    --texto: #e3e8ef;
+    --tenue: #8b97a8;
+    --acento: #4a9eff;
+    --ok: #3ddc84;
+    --alerta: #ffb340;
+    --error: #ff5c5c;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    padding: 16px;
+    background: var(--bg);
+    color: var(--texto);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    font-size: 15px;
+  }
+
+  .contenedor { max-width: 1200px; margin: 0 auto; }
+
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+    border-bottom: 1px solid var(--borde);
+  }
+
+  h1 { font-size: 1.25rem; margin: 0; font-weight: 600; }
+  h1 small { display: block; font-size: .78rem; color: var(--tenue); font-weight: 400; margin-top: 3px; }
+
+  .conexion {
+    display: flex; align-items: center; gap: 8px;
+    font-size: .85rem; color: var(--tenue);
+    background: var(--panel); padding: 7px 13px; border-radius: 20px;
+    border: 1px solid var(--borde);
+  }
+  .punto { width: 9px; height: 9px; border-radius: 50%; background: var(--error); flex: none; }
+  .punto.on { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+  .metricas {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .tarjeta {
+    background: var(--panel);
+    border: 1px solid var(--borde);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .tarjeta .rotulo { font-size: .72rem; text-transform: uppercase; letter-spacing: .06em; color: var(--tenue); }
+  .tarjeta .valor { font-family: var(--mono); font-size: 1.85rem; font-weight: 600; margin-top: 6px; line-height: 1; }
+  .tarjeta .unidad { font-size: .95rem; color: var(--tenue); font-weight: 400; margin-left: 3px; }
+
+  .estado-fila {
+    display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 20px;
+  }
+  .chip {
+    background: var(--panel); border: 1px solid var(--borde);
+    border-radius: 7px; padding: 8px 14px; font-size: .85rem;
+  }
+  .chip b { font-family: var(--mono); color: var(--acento); margin-left: 6px; }
+  .chip.prot-ok b { color: var(--ok); }
+  .chip.prot-mal { border-color: var(--alerta); background: #2a2113; }
+  .chip.prot-mal b { color: var(--alerta); }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--borde);
+    border-radius: 10px; padding: 18px; margin-bottom: 16px;
+  }
+  .panel h2 {
+    font-size: .78rem; text-transform: uppercase; letter-spacing: .07em;
+    color: var(--tenue); margin: 0 0 14px; font-weight: 600;
+  }
+
+  .grafico { width: 100%; }
+
+  .controles {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 16px;
+  }
+  .control label {
+    display: block; font-size: .76rem; color: var(--tenue);
+    margin-bottom: 6px; text-transform: uppercase; letter-spacing: .05em;
+  }
+  .fila { display: flex; gap: 7px; }
+
+  input[type="number"], select {
+    flex: 1; min-width: 0;
+    background: var(--panel-alto); color: var(--texto);
+    border: 1px solid var(--borde); border-radius: 6px;
+    padding: 8px 10px; font-family: var(--mono); font-size: .92rem;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--acento); }
+
+  button {
+    background: var(--panel-alto); color: var(--texto);
+    border: 1px solid var(--borde); border-radius: 6px;
+    padding: 8px 14px; cursor: pointer; font-size: .88rem;
+    transition: background .12s, border-color .12s;
+  }
+  button:hover:not(:disabled) { background: #2b3542; border-color: var(--acento); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primario { background: var(--acento); border-color: var(--acento); color: #06121f; font-weight: 600; }
+  button.primario:hover:not(:disabled) { background: #63adff; }
+  button.activo { border-color: var(--acento); color: var(--acento); }
+
+  .grupo-botones { display: flex; gap: 7px; }
+  .grupo-botones button { flex: 1; }
+
+  .bitacora {
+    font-family: var(--mono); font-size: .8rem;
+    max-height: 150px; overflow-y: auto;
+    background: #0b1016; border: 1px solid var(--borde);
+    border-radius: 7px; padding: 10px;
+  }
+  .bitacora div { padding: 2px 0; border-bottom: 1px solid #141b23; }
+  .bitacora div:last-child { border-bottom: none; }
+  .bitacora .hora { color: #5a6775; margin-right: 8px; }
+  .bitacora .ok { color: var(--ok); }
+  .bitacora .mal { color: var(--error); }
+  .bitacora .vacia { color: var(--tenue); font-style: italic; }
+
+  .nota { font-size: .84rem; margin: 14px 0 0; line-height: 1.5; }
+  .nota.tenue { color: var(--tenue); font-size: .78rem; }
+
+  .pie { color: var(--tenue); font-size: .78rem; text-align: center; margin-top: 22px; }
+
+  @media (max-width: 560px) {
+    body { padding: 12px; }
+    .tarjeta .valor { font-size: 1.5rem; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="contenedor">
+
+  <header>
+    <h1>
+      Carga Electronica Programable
+      <small>Tecnicas Digitales III &mdash; EGB &mdash; UTN FRA</small>
+    </h1>
+    <div class="conexion">
+      <span class="punto" :class="{ on: conectado }"></span>
+      <span>{{ mensajeEstado }}</span>
+    </div>
+  </header>
+
+  <!-- Mediciones -->
+  <div class="metricas">
+    <div class="tarjeta">
+      <div class="rotulo">Corriente</div>
+      <div class="valor">{{ fmt(ultima.I, 3) }}<span class="unidad">A</span></div>
+    </div>
+    <div class="tarjeta">
+      <div class="rotulo">Tension</div>
+      <div class="valor">{{ fmt(ultima.V, 2) }}<span class="unidad">V</span></div>
+    </div>
+    <div class="tarjeta">
+      <div class="rotulo">Potencia</div>
+      <div class="valor">{{ fmt(ultima.P, 2) }}<span class="unidad">W</span></div>
+    </div>
+    <div class="tarjeta">
+      <div class="rotulo">Temperatura</div>
+      <div class="valor">{{ fmt(ultima.T, 1) }}<span class="unidad">&deg;C</span></div>
+    </div>
+  </div>
+
+  <div class="estado-fila">
+    <span class="chip">Modo <b>{{ ultima.MODE || '--' }}</b></span>
+    <span class="chip">Setpoint <b>{{ fmt(ultima.SP, 2) }} {{ ultima.MODE === 'CR' ? 'ohm' : 'A' }}</b></span>
+    <span class="chip" :class="ultima.PROT === 'OK' ? 'prot-ok' : 'prot-mal'">
+      Proteccion <b>{{ textoProteccion }}</b>
+    </span>
+    <span class="chip">Muestreo <b>{{ periodoMs }} ms</b></span>
+  </div>
+
+  <!-- Grafico -->
+  <div class="panel">
+    <h2>Respuesta en el tiempo</h2>
+    <div id="grafico" class="grafico"></div>
+    <div class="fila" style="margin-top:14px; flex-wrap:wrap">
+      <button @click="setPeriodo(20)"  :class="{ activo: periodoMs === 20 }">20 ms (50 Hz)</button>
+      <button @click="setPeriodo(50)"  :class="{ activo: periodoMs === 50 }">50 ms (20 Hz)</button>
+      <button @click="setPeriodo(200)" :class="{ activo: periodoMs === 200 }">200 ms (5 Hz)</button>
+      <button @click="congelado = !congelado">{{ congelado ? 'Reanudar' : 'Congelar' }}</button>
+      <button @click="limpiarGrafico">Limpiar</button>
+    </div>
+  </div>
+
+  <!-- Captura de escalon -->
+  <div class="panel">
+    <h2>Captura de escalon</h2>
+    <div class="controles">
+      <div class="control">
+        <label>Corriente objetivo (A)</label>
+        <input type="number" step="0.1" min="0" v-model="capObjetivo">
+      </div>
+      <div class="control">
+        <label>Duracion del registro (s)</label>
+        <input type="number" step="1" min="1" max="30" v-model="capDuracion">
+      </div>
+      <div class="control">
+        <label>&nbsp;</label>
+        <button class="primario" style="width:100%"
+                @click="capturarEscalon"
+                :disabled="!conectado || capturando">
+          {{ capturando ? 'Capturando...' : 'Capturar escalon' }}
+        </button>
+      </div>
+    </div>
+    <p class="nota" v-if="capMensaje">{{ capMensaje }}</p>
+    <p class="nota tenue">
+      Sube el muestreo a 50 Hz, lleva la corriente a cero, graba una linea de
+      base, aplica el escalon y congela el grafico. La linea punteada marca el
+      instante del escalon. Es telemetria muestreada desde espacio de usuario:
+      muestra la envolvente de la respuesta, no la dinamica fina del lazo.
+    </p>
+  </div>
+
+  <!-- Controles -->
+  <div class="panel">
+    <h2>Control</h2>
+    <div class="controles">
+
+      <div class="control">
+        <label>Modo de operacion</label>
+        <div class="grupo-botones">
+          <button :class="{ activo: ultima.MODE === 'CC' }" @click="enviar('MODE','CC')" :disabled="!conectado">CC</button>
+          <button :class="{ activo: ultima.MODE === 'CR' }" @click="enviar('MODE','CR')" :disabled="!conectado">CR</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <label>Excitacion</label>
+        <div class="grupo-botones">
+          <button :class="{ activo: excit === 'STEP' }" @click="enviar('EXCIT','STEP')" :disabled="!conectado">Escalon</button>
+          <button :class="{ activo: excit === 'RAMP' }" @click="enviar('EXCIT','RAMP')" :disabled="!conectado">Rampa</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <label>{{ ultima.MODE === 'CR' ? 'Resistencia (ohm)' : 'Corriente (A)' }}</label>
+        <div class="fila">
+          <input type="number" step="0.01" min="0" v-model="setpoint" @keyup.enter="aplicarSetpoint">
+          <button class="primario" @click="aplicarSetpoint" :disabled="!conectado">Aplicar</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <label>Kp</label>
+        <div class="fila">
+          <input type="number" step="1" min="0" v-model="kp" @keyup.enter="enviar('KP', kp)">
+          <button @click="enviar('KP', kp)" :disabled="!conectado">Set</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <label>Ki</label>
+        <div class="fila">
+          <input type="number" step="1" min="0" v-model="ki" @keyup.enter="enviar('KI', ki)">
+          <button @click="enviar('KI', ki)" :disabled="!conectado">Set</button>
+        </div>
+      </div>
+
+      <div class="control">
+        <label>Lectura de parametros</label>
+        <div class="fila">
+          <button @click="leerTodo" :disabled="!conectado" style="flex:1">Releer de la carga</button>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- Bitacora -->
+  <div class="panel">
+    <h2>Bitacora de comandos</h2>
+    <div class="bitacora">
+      <div v-if="!bitacora.length" class="vacia">Sin comandos todavia.</div>
+      <div v-for="(l, i) in bitacora" :key="i">
+        <span class="hora">{{ l.hora }}</span>
+        <span :class="l.ok ? 'ok' : 'mal'">{{ l.ok ? 'OK ' : 'ERR' }}</span>
+        {{ l.texto }}
+      </div>
+    </div>
+  </div>
+
+  <div class="pie">
+    /dev/carga &rarr; modulo carga_link (serdev) &rarr; UART3 115200 8N1 &rarr; ESP32-S3 / FreeRTOS
+  </div>
+
+</div>
+
+<script src="lib/vue.global.prod.js"></script>
+<script src="lib/uPlot.iife.min.js"></script>
+<script src="lib/socket.io.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
