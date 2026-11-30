@@ -1,0 +1,15 @@
+# Dependencias del backend de la EGB.
+#
+# Instalacion en la Raspberry (Debian marca el Python del sistema como
+# EXTERNALLY-MANAGED, asi que hace falta un entorno virtual):
+#
+#   python3 -m venv venv
+#   venv/bin/pip install -r requirements.txt
+#   venv/bin/python app.py
+#
+# simple-websocket entra como dependencia de Flask-SocketIO, pero va
+# explicito a proposito: es lo que permite WebSocket nativo sin eventlet
+# ni gevent, y por lo tanto sin parcheo de la biblioteca estandar.
+Flask==3.1.3
+Flask-SocketIO==5.6.1
+simple-websocket==1.1.0
