@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "ad9834_driver.c"
+        "ad8302_measurement.c"
+        "frequency_sweep.c"
+        "uart_console.c"
+        "local_hmi.c"
+    INCLUDE_DIRS
+        "."
+)
