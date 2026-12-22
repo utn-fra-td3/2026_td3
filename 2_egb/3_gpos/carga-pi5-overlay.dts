@@ -1,0 +1,35 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * Overlay para Raspberry Pi 5 (BCM2712 + RP1).
+ *
+ * El GPIO/UART de la Pi 5 lo maneja el chip RP1 (colgado del PCIe), con un
+ * pinctrl propio: la sintaxis brcm,pins/brcm,function de la Pi 4 NO aplica.
+ * Por eso aca se referencia el grupo "uart3_pins" que ya viene correcto en el
+ * arbol base, en vez de armar el mapeo de pines a mano.
+ *
+ * Conexionado (Pi 5, UART3):
+ *   GPIO8  (TXD3, pin fisico 24) -> RX del ESP32-S3
+ *   GPIO9  (RXD3, pin fisico 21) <- TX del ESP32-S3
+ *   GND comun entre las dos placas.
+ * Ambas trabajan a 3.3 V: conexion directa, sin traductor de niveles.
+ */
+
+/ {
+	compatible = "brcm,bcm2712";
+
+	fragment@0 {
+		target = <&uart3>;
+		__overlay__ {
+			pinctrl-0 = <&uart3_pins>;
+			status = "okay";
+
+			carga: carga-electronica {
+				compatible = "td3,carga-electronica";
+				current-speed = <115200>;
+				status = "okay";
+			};
+		};
+	};
+};
