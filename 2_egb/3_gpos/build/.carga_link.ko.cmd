@@ -1,0 +1,1 @@
+savedcmd_carga_link.ko := aarch64-linux-gnu-ld -r -EL  -maarch64elf -z noexecstack --no-warn-rwx-segments --build-id=sha1  -T /usr/src/linux-headers-6.18.50+rpt-rpi-v8/arch/arm64/module.lds -o carga_link.ko carga_link.o carga_link.mod.o .module-common.o

@@ -1,0 +1,19 @@
+# Regla udev para /dev/carga (modulo carga_link).
+#
+# El driver crea el nodo via class_create()/device_create(), pero udev lo deja
+# por defecto como crw------- root:root. La consigna de la EGB (punto 5.2,
+# User Space) exige que la aplicacion de usuario corra SIN privilegios, asi
+# que hay que abrirle el acceso a un grupo en vez de usar sudo.
+#
+# Se usa "dialout", el grupo estandar de Raspberry Pi OS para dispositivos
+# serie, del que el usuario normal ya suele ser miembro (verificar con `id`).
+#
+# Instalacion:
+#   sudo cp 99-carga.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=carga
+#
+# Si el nodo ya existia, puede hacer falta descargar y volver a cargar el
+# modulo para que udev lo recree con los permisos nuevos.
+
+SUBSYSTEM=="carga", KERNEL=="carga", GROUP="dialout", MODE="0660"
